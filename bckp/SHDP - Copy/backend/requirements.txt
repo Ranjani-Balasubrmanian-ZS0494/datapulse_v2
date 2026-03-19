@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+apscheduler
+sqlalchemy
+pyodbc
+openai>=1.0.0
+azure-keyvault-secrets
+azure-identity
+python-dotenv

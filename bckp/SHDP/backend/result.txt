@@ -1,0 +1,3 @@
+replacement_chars: 0
+EUR: False
+â€: False

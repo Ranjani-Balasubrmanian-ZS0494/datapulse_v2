@@ -1,0 +1,27 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "location": {
+      "value": "<AZURE_REGION e.g. eastus>"
+    },
+    "prefix": {
+      "value": "marks"
+    },
+    "sourceSqlAdminUsername": {
+      "value": "<SOURCE_SQL_ADMIN_USERNAME>"
+    },
+    "sourceSqlAdminPassword": {
+      "value": "<SOURCE_SQL_ADMIN_PASSWORD>"
+    },
+    "targetSqlAdminUsername": {
+      "value": "<TARGET_SQL_ADMIN_USERNAME>"
+    },
+    "targetSqlAdminPassword": {
+      "value": "<TARGET_SQL_ADMIN_PASSWORD>"
+    },
+    "alertEmailAddress": {
+      "value": "ranjani.bala@zucisystems.com"
+    }
+  }
+}

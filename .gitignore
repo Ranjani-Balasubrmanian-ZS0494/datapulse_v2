@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+*.egg
+.eggs/
+
+# Virtual environments
+venv/
+.venv/
+env/
+.env.local
+
+# Secrets — NEVER commit these
+shdp/backend/.env
+.env
+
+# IDE
+.vscode/
+.idea/
+*.suo
+*.user
+
+# Node
+node_modules/
+shdp/frontend/node_modules/
+
+# Build output
+shdp/frontend/dist/
+shdp/frontend/.vite/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# One-time scripts
+shdp/backend/run_revert.py
+generate_tdd.py

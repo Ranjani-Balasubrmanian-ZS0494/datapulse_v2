@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+python-dotenv
+pydantic-settings
+apscheduler
+openai>=1.0.0
+azure-mgmt-datafactory
+azure-identity
+azure-synapse-artifacts
+pyodbc
+sqlalchemy
