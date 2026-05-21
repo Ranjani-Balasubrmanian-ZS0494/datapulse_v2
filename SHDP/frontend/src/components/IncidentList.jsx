@@ -1,126 +1,231 @@
-import { useState, useEffect } from 'react'
-import { Link } from 'react-router-dom'
-import { getIncidents, getClients, deleteIncident } from '../api'
+import { useState, useEffect, useCallback } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { getIncidents, deleteIncident } from '../api'
 
-const PRIORITY_COLORS = {
-  P0: 'bg-red-600 text-white',
-  P1: 'bg-orange-500 text-white',
-  P2: 'bg-yellow-500 text-black',
-  P3: 'bg-green-600 text-white',
+// ── Status metadata ─────────────────────────────────────────────────────────
+const STATUS_META = {
+  DETECTING:            { color: 'bg-sky-500/20 text-sky-300',       dot: 'bg-sky-400',     label: 'Detecting',      active: true  },
+  RCA_IN_PROGRESS:      { color: 'bg-purple-500/20 text-purple-300', dot: 'bg-purple-400',  label: 'RCA',            active: true  },
+  PLAYBOOK_IN_PROGRESS: { color: 'bg-yellow-500/20 text-yellow-300', dot: 'bg-yellow-400',  label: 'Playbook',       active: true  },
+  AWAITING_HIL:         { color: 'bg-amber-500/20 text-amber-300',   dot: 'bg-amber-400',   label: 'Needs Approval', active: false },
+  FIXING:               { color: 'bg-blue-500/20 text-blue-300',     dot: 'bg-blue-400',    label: 'Fixing',         active: true  },
+  RESOLVED:             { color: 'bg-emerald-500/20 text-emerald-300', dot: 'bg-emerald-400', label: 'Resolved',     active: false },
+  AWAITING_MANUAL_FIX:  { color: 'bg-purple-500/20 text-purple-300', dot: 'bg-purple-400',  label: 'Manual Fix',    active: false },
+  REJECTED:             { color: 'bg-red-500/20 text-red-300',        dot: 'bg-red-400',     label: 'Rejected',      active: false },
+  FIX_FAILED:           { color: 'bg-red-600/20 text-red-300',        dot: 'bg-red-500',     label: 'Fix Failed',    active: false },
 }
 
-const STATUS_COLORS = {
-  DETECTING:            'bg-blue-500 text-white',
-  RCA_IN_PROGRESS:      'bg-yellow-500 text-black',
-  PLAYBOOK_IN_PROGRESS: 'bg-yellow-400 text-black',
-  AWAITING_HIL:         'bg-orange-500 text-white',
-  FIXING:               'bg-blue-600 text-white',
-  RESOLVED:             'bg-green-600 text-white',
-  AWAITING_MANUAL_FIX:  'bg-purple-600 text-white',
-  REJECTED:             'bg-red-600 text-white',
-  FIX_FAILED:           'bg-red-700 text-white',
+const PRIORITY_DOT = {
+  P0: 'bg-red-500',
+  P1: 'bg-orange-500',
+  P2: 'bg-yellow-500',
+  P3: 'bg-blue-500',
 }
+
+const FILTERS = [
+  { id: 'all',     label: 'All' },
+  { id: 'action',  label: 'Action' },
+  { id: 'active',  label: 'Active' },
+  { id: 'done',    label: 'Done' },
+]
+
+const ACTION_STATUSES  = new Set(['AWAITING_HIL', 'AWAITING_MANUAL_FIX', 'FIX_FAILED'])
+const ACTIVE_STATUSES  = new Set(['DETECTING', 'RCA_IN_PROGRESS', 'PLAYBOOK_IN_PROGRESS', 'FIXING'])
+const DONE_STATUSES    = new Set(['RESOLVED', 'REJECTED'])
 
 function elapsed(ts, now) {
   const diff = Math.floor((now - new Date(ts)) / 1000)
-  if (diff < 60) return `${diff}s ago`
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`
-  return `${Math.floor(diff / 86400)}d ago`
+  if (diff < 60)    return `${diff}s`
+  if (diff < 3600)  return `${Math.floor(diff / 60)}m`
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`
+  return `${Math.floor(diff / 86400)}d`
 }
 
-export default function IncidentList() {
-  const [incidents, setIncidents] = useState([])
-  const [clients, setClients] = useState([])
-  const [filterClient, setFilterClient] = useState('')
-  const [filterStatus, setFilterStatus] = useState('')
-  const [now, setNow] = useState(new Date())
+function IncidentCard({ inc, isSelected, now, onDelete }) {
+  const navigate = useNavigate()
+  const meta  = STATUS_META[inc.status] || { color: 'bg-gray-500/20 text-gray-400', dot: 'bg-gray-400', label: inc.status, active: false }
+  const conf  = inc.rca_confidence != null ? Math.round(inc.rca_confidence * 100) : null
+  const pDot  = PRIORITY_DOT[inc.priority]
 
-  useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 60000)
-    return () => clearInterval(timer)
+  return (
+    <div
+      onClick={() => navigate(`/incidents/${inc.id}`)}
+      className={`relative px-3 py-3 cursor-pointer border-b border-gray-800/60 hover:bg-gray-800/50
+        transition-colors group ${isSelected ? 'bg-gray-800 border-l-2 border-l-blue-500' : ''}`}
+    >
+      {/* Pipeline name + priority */}
+      <div className="flex items-center gap-2 mb-1.5">
+        {meta.active
+          ? <span className={`w-1.5 h-1.5 rounded-full animate-pulse shrink-0 ${meta.dot}`} />
+          : <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${meta.dot}`} />
+        }
+        <span className="text-sm font-medium text-gray-100 truncate flex-1 min-w-0">
+          {inc.pipeline_name || 'Unknown'}
+        </span>
+        {pDot && <span className={`w-2 h-2 rounded-full shrink-0 ${pDot}`} title={inc.priority} />}
+      </div>
+
+      {/* Status badge + time */}
+      <div className="flex items-center gap-2">
+        <span className={`text-xs px-1.5 py-0.5 rounded-md font-medium ${meta.color}`}>
+          {meta.label}
+        </span>
+        <span className="text-xs text-gray-600 ml-auto font-mono">{elapsed(inc.created_at, now)}</span>
+        <button
+          onClick={e => { e.stopPropagation(); onDelete(inc.id) }}
+          className="text-gray-700 hover:text-red-400 opacity-0 group-hover:opacity-100 transition text-xs"
+          title="Delete"
+        >✕</button>
+      </div>
+
+      {/* Confidence micro-bar */}
+      {conf !== null && (
+        <div className="mt-2 h-[2px] bg-gray-700 rounded-full overflow-hidden">
+          <div
+            className={`h-full rounded-full ${conf >= 80 ? 'bg-emerald-500' : conf >= 60 ? 'bg-yellow-500' : 'bg-red-500'}`}
+            style={{ width: `${conf}%` }}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
+export default function IncidentList({ selectedId }) {
+  const [incidents,   setIncidents]   = useState([])
+  const [filter,      setFilter]      = useState('all')
+  const [search,      setSearch]      = useState('')
+  const [now,         setNow]         = useState(new Date())
+  const [refreshIn,   setRefreshIn]   = useState(30)
+  const [loading,     setLoading]     = useState(false)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    try {
+      const data = await getIncidents()
+      setIncidents(data || [])
+    } catch (_) {}
+    finally { setLoading(false) }
+    setRefreshIn(30)
   }, [])
 
-  const handleDelete = async (e, id) => {
-    e.preventDefault()
-    e.stopPropagation()
-    if (!window.confirm('Delete this incident? This cannot be undone.')) return
+  useEffect(() => { load() }, [load])
+
+  // Tick every second
+  useEffect(() => {
+    const t = setInterval(() => {
+      setNow(new Date())
+      setRefreshIn(prev => {
+        if (prev <= 1) { load(); return 30 }
+        return prev - 1
+      })
+    }, 1000)
+    return () => clearInterval(t)
+  }, [load])
+
+  const handleDelete = async (id) => {
+    if (!window.confirm('Delete this incident?')) return
     await deleteIncident(id)
     setIncidents(prev => prev.filter(i => i.id !== id))
   }
 
-  useEffect(() => {
-    getClients().then(setClients).catch(() => {})
-  }, [])
+  // Filter by tab
+  const filtered = incidents.filter(inc => {
+    if (filter === 'action' && !ACTION_STATUSES.has(inc.status)) return false
+    if (filter === 'active' && !ACTIVE_STATUSES.has(inc.status)) return false
+    if (filter === 'done'   && !DONE_STATUSES.has(inc.status))   return false
+    if (search) {
+      const q = search.toLowerCase()
+      return (
+        inc.pipeline_name?.toLowerCase().includes(q) ||
+        inc.fix_strategy?.toLowerCase().includes(q) ||
+        inc.rca_error_category?.toLowerCase().includes(q)
+      )
+    }
+    return true
+  })
 
-  useEffect(() => {
-    getIncidents({ client_id: filterClient, status: filterStatus })
-      .then(setIncidents)
-      .catch(() => {})
-  }, [filterClient, filterStatus])
+  // Count badges for tabs
+  const tabCounts = {
+    all:    incidents.length,
+    action: incidents.filter(i => ACTION_STATUSES.has(i.status)).length,
+    active: incidents.filter(i => ACTIVE_STATUSES.has(i.status)).length,
+    done:   incidents.filter(i => DONE_STATUSES.has(i.status)).length,
+  }
 
   return (
-    <div className="p-6">
-      <h1 className="text-2xl font-bold text-white mb-6">Incidents</h1>
+    <div className="w-72 shrink-0 h-full bg-gray-900 border-r border-gray-800 flex flex-col">
+      {/* Header */}
+      <div className="px-3 pt-3 pb-2 border-b border-gray-800">
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-xs font-semibold text-gray-300 uppercase tracking-wider">Incidents</span>
+          <div className="flex items-center gap-2">
+            {loading && <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />}
+            <button
+              onClick={load}
+              title={`Auto-refresh in ${refreshIn}s`}
+              className="text-gray-600 hover:text-gray-300 text-xs font-mono transition"
+            >
+              {refreshIn}s ↺
+            </button>
+          </div>
+        </div>
 
-      {/* Filters */}
-      <div className="flex gap-4 mb-6">
-        <select
-          value={filterClient}
-          onChange={e => setFilterClient(e.target.value)}
-          className="bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded px-3 py-2"
-        >
-          <option value="">All Clients</option>
-          {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </select>
-        <select
-          value={filterStatus}
-          onChange={e => setFilterStatus(e.target.value)}
-          className="bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded px-3 py-2"
-        >
-          <option value="">All Statuses</option>
-          {Object.keys(STATUS_COLORS).map(s => <option key={s}>{s}</option>)}
-        </select>
+        {/* Search */}
+        <input
+          type="text"
+          value={search}
+          onChange={e => setSearch(e.target.value)}
+          placeholder="Search…"
+          className="w-full bg-gray-800 border border-gray-700 text-gray-200 text-xs rounded-lg px-2.5 py-1.5
+            placeholder-gray-600 focus:outline-none focus:border-blue-500 transition"
+        />
       </div>
 
-      {incidents.length === 0 ? (
-        <p className="text-gray-400">No incidents found.</p>
-      ) : (
-        <div className="space-y-3">
-          {incidents.map(inc => (
-            <Link
+      {/* Filter tabs */}
+      <div className="flex border-b border-gray-800 px-1 pt-1">
+        {FILTERS.map(f => (
+          <button
+            key={f.id}
+            onClick={() => setFilter(f.id)}
+            className={`flex-1 text-xs py-1.5 rounded-t-md font-medium transition relative ${
+              filter === f.id
+                ? 'text-white bg-gray-800'
+                : 'text-gray-500 hover:text-gray-300'
+            }`}
+          >
+            {f.label}
+            {tabCounts[f.id] > 0 && (
+              <span className={`ml-1 text-[10px] font-bold ${
+                f.id === 'action' && tabCounts.action > 0 ? 'text-amber-400' : 'text-gray-500'
+              }`}>
+                {tabCounts[f.id]}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+
+      {/* Incident cards */}
+      <div className="flex-1 overflow-y-auto scrollbar-thin">
+        {filtered.length === 0 ? (
+          <div className="flex flex-col items-center justify-center h-32 gap-2">
+            <span className="text-gray-600 text-xs">
+              {search ? 'No matches' : 'No incidents'}
+            </span>
+          </div>
+        ) : (
+          filtered.map(inc => (
+            <IncidentCard
               key={inc.id}
-              to={`/incidents/${inc.id}`}
-              className="group block bg-gray-800 hover:bg-gray-750 border border-gray-700 rounded-lg p-4 transition"
-            >
-              <div className="flex items-center gap-3 mb-1">
-                <span className={`px-2 py-0.5 rounded text-xs font-bold ${PRIORITY_COLORS[inc.priority] || 'bg-gray-600 text-white'}`}>
-                  {inc.priority || '—'}
-                </span>
-                <span className="text-white font-medium">{inc.pipeline_name || 'Unknown Pipeline'}</span>
-                <span className="text-gray-500 text-xs">·</span>
-                <span className="text-gray-400 text-sm">{inc.client_name}</span>
-                <span className="ml-auto text-gray-500 text-xs">{elapsed(inc.created_at, now)}</span>
-                <button
-                  onClick={(e) => handleDelete(e, inc.id)}
-                  className="text-red-500 hover:text-red-700 opacity-0 group-hover:opacity-100 transition-opacity ml-2"
-                  title="Delete incident"
-                >
-                  🗑
-                </button>
-              </div>
-              <div className="flex items-center gap-3">
-                <span className={`px-2 py-0.5 rounded text-xs font-semibold ${STATUS_COLORS[inc.status] || 'bg-gray-500 text-white'}`}>
-                  {inc.status}
-                </span>
-                {inc.summary && (
-                  <span className="text-gray-400 text-xs truncate">{inc.summary}</span>
-                )}
-              </div>
-            </Link>
-          ))}
-        </div>
-      )}
+              inc={inc}
+              isSelected={inc.id === selectedId}
+              now={now}
+              onDelete={handleDelete}
+            />
+          ))
+        )}
+      </div>
     </div>
   )
 }

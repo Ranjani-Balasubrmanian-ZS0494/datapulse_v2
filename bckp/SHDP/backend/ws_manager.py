@@ -1,102 +1,88 @@
-"""
-ws_manager.py
--------------
-WebSocket connection manager for real-time incident updates.
-
-Each incident has its own subscriber list.  Agent threads call
-broadcast_sync() which is thread-safe (uses asyncio.run_coroutine_threadsafe).
-
-Usage in main.py:
-    from ws_manager import ws_manager, set_event_loop
-    # Inside lifespan:
-    import asyncio
-    set_event_loop(asyncio.get_event_loop())
-
-Usage in agents.py:
-    from ws_manager import broadcast_sync
-    try:
-        broadcast_sync(incident_id, {"type": "incident_update", ...})
-    except Exception:
-        pass   # WS broadcast must never crash the healing flow
-"""
-
-from __future__ import annotations
-
 import asyncio
 import json
+import logging
 from collections import defaultdict
-from typing import Any
-
 from fastapi import WebSocket
 
+logger = logging.getLogger(__name__)
 
-class ConnectionManager:
-    """Manages per-incident WebSocket subscriptions."""
-
-    def __init__(self) -> None:
-        # incident_id → list of connected WebSocket clients
-        self._connections: dict[str, list[WebSocket]] = defaultdict(list)
-
-    async def connect(self, incident_id: str, ws: WebSocket) -> None:
-        await ws.accept()
-        self._connections[incident_id].append(ws)
-        print(f"[WS] Client connected for incident {incident_id}. "
-              f"Total subscribers: {len(self._connections[incident_id])}")
-
-    def disconnect(self, incident_id: str, ws: WebSocket) -> None:
-        try:
-            self._connections[incident_id].remove(ws)
-        except ValueError:
-            pass
-        print(f"[WS] Client disconnected from incident {incident_id}.")
-
-    async def broadcast(self, incident_id: str, data: dict[str, Any]) -> None:
-        """Send a JSON message to all subscribers of an incident."""
-        dead: list[WebSocket] = []
-        for ws in list(self._connections.get(incident_id, [])):
-            try:
-                await ws.send_text(json.dumps(data))
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self.disconnect(incident_id, ws)
-
-    async def broadcast_all(self, data: dict[str, Any]) -> None:
-        """Broadcast to all connected clients across all incidents."""
-        for incident_id in list(self._connections.keys()):
-            await self.broadcast(incident_id, data)
-
-
-# ---------------------------------------------------------------------------
-# Module-level singleton
-# ---------------------------------------------------------------------------
-
-ws_manager = ConnectionManager()
-
-# Event loop reference — set once at FastAPI startup for thread-safe broadcasting
+# Global event loop reference (set once uvicorn starts)
 _loop: asyncio.AbstractEventLoop | None = None
 
 
-def set_event_loop(loop: asyncio.AbstractEventLoop) -> None:
-    """Call once from the FastAPI lifespan to register the running event loop."""
+def set_event_loop(loop: asyncio.AbstractEventLoop):
     global _loop
     _loop = loop
-    print("[WS] Event loop registered for thread-safe broadcasting.")
 
 
-def broadcast_sync(incident_id: str, data: dict[str, Any]) -> None:
+class ConnectionManager:
+    """Thread-safe WebSocket manager.
+
+    Background threads must call broadcast_sync() which schedules the
+    coroutine on the event loop captured at startup.
     """
-    Thread-safe broadcast for use from non-async agent threads.
-    Falls back silently if no event loop has been registered or no subscribers.
-    """
-    global _loop
-    if _loop is None or not _loop.is_running():
-        return
-    if not ws_manager._connections.get(incident_id):
-        return   # no subscribers — skip the coroutine entirely
-    try:
+
+    def __init__(self):
+        # incident_id → list[WebSocket]
+        self._incident_conns: dict[str, list[WebSocket]] = defaultdict(list)
+        # global notification subscribers
+        self._notif_conns: list[WebSocket] = []
+
+    # ── incident channels ─────────────────────────────────────────────────────
+    async def connect_incident(self, ws: WebSocket, incident_id: str):
+        await ws.accept()
+        self._incident_conns[incident_id].append(ws)
+
+    def disconnect_incident(self, ws: WebSocket, incident_id: str):
+        self._incident_conns[incident_id] = [
+            c for c in self._incident_conns[incident_id] if c is not ws
+        ]
+
+    async def broadcast_incident(self, incident_id: str, message: dict):
+        payload = json.dumps(message)
+        dead = []
+        for ws in list(self._incident_conns.get(incident_id, [])):
+            try:
+                await ws.send_text(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.disconnect_incident(ws, incident_id)
+
+    # ── notification channel ──────────────────────────────────────────────────
+    async def connect_notifications(self, ws: WebSocket):
+        await ws.accept()
+        self._notif_conns.append(ws)
+
+    def disconnect_notifications(self, ws: WebSocket):
+        self._notif_conns = [c for c in self._notif_conns if c is not ws]
+
+    async def broadcast_notification(self, message: dict):
+        payload = json.dumps(message)
+        dead = []
+        for ws in list(self._notif_conns):
+            try:
+                await ws.send_text(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.disconnect_notifications(ws)
+
+    # ── thread-safe helpers (called from background threads) ──────────────────
+    def broadcast_incident_sync(self, incident_id: str, message: dict):
+        if _loop is None:
+            logger.warning("Event loop not set — cannot broadcast WS message")
+            return
         asyncio.run_coroutine_threadsafe(
-            ws_manager.broadcast(incident_id, data), _loop
+            self.broadcast_incident(incident_id, message), _loop
         )
-    except Exception as exc:
-        print(f"[WS] broadcast_sync failed for incident {incident_id}: {exc}")
+
+    def broadcast_notification_sync(self, message: dict):
+        if _loop is None:
+            return
+        asyncio.run_coroutine_threadsafe(
+            self.broadcast_notification(message), _loop
+        )
+
+
+manager = ConnectionManager()

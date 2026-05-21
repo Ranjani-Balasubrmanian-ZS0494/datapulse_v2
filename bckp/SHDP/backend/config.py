@@ -1,68 +1,42 @@
-"""
-config.py
----------
-Pydantic Settings for the Self-Healing Pipeline Monitor.
-Loads from .env file automatically.
-Supports ADF, Synapse, Slack, and SMTP email configuration.
-"""
-
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings
+from pydantic import field_validator
+from typing import Optional
+import os
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        extra="ignore",
-    )
+    # Azure OpenAI (replaces OpenAI)
+    AZURE_OPENAI_API_KEY: str = ""
+    AZURE_OPENAI_ENDPOINT: str = ""
+    AZURE_OPENAI_DEPLOYMENT: str = "gpt-4o"
+    AZURE_OPENAI_API_VERSION: str = "2024-02-01"
 
-    # Azure Service Principal (shared across ADF + Synapse)
+    AZURE_SQL_CONN: str = ""
+    DASHBOARD_URL: str = "http://localhost:5173"
+    FIX_MODE: str = "auto"
+
+    # Azure Service Principal — optional, enables ADF run enrichment
     AZURE_CLIENT_ID: str = ""
     AZURE_CLIENT_SECRET: str = ""
     AZURE_TENANT_ID: str = ""
-
-    # Azure Data Factory
     AZURE_SUBSCRIPTION_ID: str = ""
     AZURE_RESOURCE_GROUP: str = ""
     AZURE_FACTORY_NAME: str = ""
+    AZURE_STORAGE_ACCOUNT_NAME: str = ""   # Blob storage account for file-level fixes
 
-    # Azure Synapse Analytics
-    SYNAPSE_WORKSPACE_NAME: str = ""
-    SYNAPSE_ENDPOINT: str = ""   # optional override; auto-built from workspace name if blank
+    model_config = {"env_file": ".env", "extra": "ignore"}
 
-    # Incident Storage (Azure SQL via pyodbc / SQLAlchemy)
-    INCIDENTS_DB_CONN: str = ""
+    @property
+    def is_degraded(self) -> bool:
+        return not self.AZURE_OPENAI_API_KEY or not self.AZURE_SQL_CONN
 
-    # OpenAI
-    OPENAI_API_KEY: str = ""
-    OPENAI_MODEL: str = "gpt-4o"
-
-    # Monitor behaviour
-    POLL_INTERVAL_MINUTES: int = 5
-    FIX_MODE: str = "auto"   # "auto" | "manual"
-
-    # Notifications: Slack
-    SLACK_WEBHOOK_URL: str = ""   # Incoming Webhook URL
-
-    # Notifications: SMTP Email
-    SMTP_HOST: str = ""
-    SMTP_PORT: int = 587
-    SMTP_USER: str = ""
-    SMTP_PASSWORD: str = ""
-    ALERT_EMAIL_FROM: str = ""
-    ALERT_EMAIL_TO: str = ""   # comma-separated for multiple recipients
-
-    # Apache Airflow
-    AIRFLOW_BASE_URL: str = ""        # e.g. "http://airflow.myco.com:8080"
-    AIRFLOW_USERNAME: str = ""
-    AIRFLOW_PASSWORD: str = ""
-
-    # Databricks
-    DATABRICKS_HOST: str = ""         # e.g. "https://adb-123456.azuredatabricks.net"
-    DATABRICKS_TOKEN: str = ""        # Personal Access Token
-
-    # Dashboard
-    DASHBOARD_URL: str = "http://localhost:5173"
+    @property
+    def has_adf_credentials(self) -> bool:
+        return all([
+            self.AZURE_CLIENT_ID, self.AZURE_CLIENT_SECRET,
+            self.AZURE_TENANT_ID, self.AZURE_SUBSCRIPTION_ID,
+            self.AZURE_RESOURCE_GROUP, self.AZURE_FACTORY_NAME,
+        ])
 
 
 settings = Settings()

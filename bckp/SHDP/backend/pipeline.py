@@ -126,12 +126,15 @@ def run_pipeline() -> dict[str, Any]:
     return result
 
 
-def apply_fix(incident_id: str) -> dict[str, Any]:
+def apply_fix(incident_id: str, pipeline_config: dict | None = None) -> dict[str, Any]:
     """
     Apply the schema_patch fix that was approved by the on-call engineer.
 
     Uses `grand_total AS total_price` in the SELECT so the INSERT into the
     target table (which still has the old column name) succeeds.
+
+    If pipeline_config is provided and has tool credentials, the connector
+    will also trigger a native pipeline rerun after the SQL fix.
 
     This function must ONLY be called after `hil.decision == 'approve'`.
     """
@@ -186,6 +189,29 @@ def apply_fix(incident_id: str) -> dict[str, Any]:
 
         # ── Validate ───────────────────────────────────────────────────────
         if target_count == source_count:
+            # ── Optional: rerun via native pipeline connector ───────────────
+            connector_result: dict | None = None
+            if pipeline_config:
+                try:
+                    from connectors.factory import get_connector
+                    tool = pipeline_config.get("tool", "")
+                    creds = pipeline_config.get("tool_credentials", {})
+                    if tool and creds:
+                        connector = get_connector(tool, creds)
+                        run_id = incident.get("run_id", "")
+                        connector_result = connector.rerun_pipeline(pipeline_config, run_id)
+                        print(f"[pipeline] Connector rerun result: {connector_result}")
+                except Exception as conn_exc:
+                    print(f"[pipeline] Warning: connector rerun failed: {conn_exc}")
+                    connector_result = {"success": False, "detail": str(conn_exc)}
+
+            rerun_msg = ""
+            if connector_result:
+                if connector_result.get("success"):
+                    rerun_msg = f" Pipeline rerun triggered: {connector_result.get('detail', '')}."
+                else:
+                    rerun_msg = f" Pipeline rerun failed: {connector_result.get('detail', '')}."
+
             update_incident(
                 incident_id,
                 {
@@ -199,7 +225,8 @@ def apply_fix(incident_id: str) -> dict[str, Any]:
                             "message": (
                                 f"Fix applied successfully. "
                                 f"{target_count} rows transferred. "
-                                "Row-count validation PASSED. Incident resolved."
+                                f"Row-count validation PASSED. Incident resolved."
+                                f"{rerun_msg}"
                             ),
                         }
                     ],
@@ -210,6 +237,7 @@ def apply_fix(incident_id: str) -> dict[str, Any]:
                 "rows_transferred": target_count,
                 "validation": "PASS",
                 "incident_id": incident_id,
+                "connector_rerun": connector_result,
             }
 
         # Mismatch — mark as FAILED

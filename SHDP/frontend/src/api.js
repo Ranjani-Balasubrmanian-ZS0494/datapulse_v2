@@ -5,6 +5,7 @@
  */
 
 const BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+const WS_BASE = import.meta.env.VITE_WS_URL || 'ws://localhost:8000'
 
 async function _fetch(path, options = {}) {
   const res = await fetch(`${BASE}${path}`, {
@@ -20,10 +21,8 @@ async function _fetch(path, options = {}) {
   return res.json()
 }
 
-// ── Clients ────────────────────────────────────────────────────────────────
-export const getClients        = ()       => _fetch('/clients')
-export const createClient      = (data)   => _fetch('/clients', { method: 'POST', body: JSON.stringify(data) })
-export const deleteClient      = (id)     => _fetch(`/clients/${id}`, { method: 'DELETE' })
+/** Build a WebSocket URL from a path, e.g. wsUrl('/ws/incidents/123') */
+export const wsUrl = (path) => `${WS_BASE}${path}`
 
 // ── Incidents ──────────────────────────────────────────────────────────────
 export const getIncidents      = (params = {}) => {
@@ -36,17 +35,12 @@ export const getIncident       = (id)     => _fetch(`/incidents/${id}`)
 export const deleteIncident    = (id)     => _fetch(`/incidents/${id}`, { method: 'DELETE' })
 
 // ── HIL ────────────────────────────────────────────────────────────────────
-export const submitHILDecision = (incident_id, decision, engineer_email, db_credentials = null) =>
+export const submitHILDecision = (incident_id, decision, engineer_email, override_strategy = null, comment = null) =>
   _fetch('/hil/decision', {
     method: 'POST',
-    body: JSON.stringify({
-      incident_id,
-      decision,
-      engineer_email,
-      ...(db_credentials && { db_credentials }),
-    }),
+    body: JSON.stringify({ incident_id, decision, engineer_email, override_strategy, comment }),
   })
 
 // ── Notifications ──────────────────────────────────────────────────────────
-export const getNotifications  = ()  => _fetch('/notifications')
+export const getNotifications  = ()   => _fetch('/notifications')
 export const markRead          = (id) => _fetch(`/notifications/${id}/read`, { method: 'POST' })

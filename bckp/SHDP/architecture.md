@@ -1,4 +1,4 @@
-# Self-Healing Pipeline Monitor — Architecture
+# SHDP — Self-Healing Data Pipeline: Architecture
 
 ---
 
@@ -6,75 +6,78 @@
 
 | Version | Date | Summary |
 |---------|------|---------|
-| v1.0 | Initial release | ADF + Synapse adapters, polling-only ingestion, 4-agent healing loop, HIL approval, Azure SQL incident store, React dashboard |
-| v2.0 | Current | +Airflow + Databricks + Generic adapters, event normalizer, adapter registry, webhook-driven ingestion, factory registration API (no `.env` required for ADF), real-time WebSocket agent log, Integrations page, `factory_name` on incidents |
+| v1.0 | 2026-03-10 | Multi-client webhook model, universal ingest, 4-agent healing loop, HIL approval gate, in-app notifications, real-time WebSocket agent log, React dashboard |
 
 ---
 
 ## System Overview
 
 ```
-┌───────────────────────────────────────────────────────────────────────┐
-│                         Pipeline Platforms                            │
-│                                                                       │
-│  Azure Data Factory    Azure Synapse    Apache Airflow   Databricks   │
-│  ├── Pipeline A        ├── Pipeline X   ├── DAG 1        ├── Job A   │
-│  └── Pipeline N        └── Pipeline Y   └── DAG N        └── Job N   │
-│       │                      │               │                │       │
-│       └──────────────────────┴───────────────┴────────────────┘       │
-│                              │  Polling API / Webhook POST            │
-└──────────────────────────────┼────────────────────────────────────────┘
-                               │
-                               ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                        Backend  (FastAPI :9000)                       │
-│                                                                       │
-│  ┌──────────────────────────────────────────────────────────────┐     │
-│  │  Ingestion Layer                                             │     │
-│  │  PollingEngine (APScheduler)   WebhookHandler                │     │
-│  │  POST /events/adf              POST /ingest/webhook/{platform}│     │
-│  │         │                             │                      │     │
-│  │         └──────── EventNormalizer ────┘                      │     │
-│  │                   NormalizedEvent                            │     │
-│  │                         │  factory_name validation           │     │
-│  │                   FactoryStore (registered_factories)        │     │
-│  └─────────────────────────┬────────────────────────────────────┘     │
-│                            │  background thread (IncidentService)     │
-│                            ▼                                          │
-│  ┌──────────────────────────────────────────────────────────────┐     │
-│  │  Manager Agent                                               │     │
-│  │  SignalFusion → RCA → Playbook                               │     │
-│  │          │  broadcast_sync() after each step                 │     │
-│  │          ▼                                                   │     │
-│  │  WebSocket Manager (ws_manager.py)                           │     │
-│  │  per-incident subscriber lists, asyncio thread-safe          │     │
-│  └──────────────────────────┬───────────────────────────────────┘     │
-│                             │  AWAITING_HIL                           │
-│                             ▼                                         │
-│  ┌──────────────────────────────────────────────────────────────┐     │
-│  │  Incident Store (Azure SQL)                                  │     │
-│  │  pipeline_monitor_incidents  +  registered_factories         │     │
-│  └──────────────────────────┬───────────────────────────────────┘     │
-│                             │  after HIL approval                     │
-│                             ▼                                         │
-│  ┌──────────────────────────────────────────────────────────────┐     │
-│  │  Fix Executor                                                │     │
-│  │  retry  → trigger pipeline + poll every 30 s                │     │
-│  │  other  → markdown instructions                             │     │
-│  └──────────────────────────────────────────────────────────────┘     │
-│                                                                       │
-│  Notifier ──► Slack webhook  +  SMTP email                           │
-└────────────────────────────┬──────────────────────────────────────────┘
-                             │  REST API + WebSocket
-                             ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│              Frontend  (React + Tailwind :5173)                       │
-│                                                                       │
-│  PipelineDashboard   IncidentList   IncidentDetail   AgentLog (WS)   │
-│  Integrations page — ADF factory registration form                   │
-│                                                                       │
-│  HILPanel ──► POST /hil/decision ──► Fix Executor                    │
-└───────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────┐
+│                        Client Pipeline Platforms                        │
+│                                                                         │
+│  Azure Data Factory    Apache Airflow    dbt    AWS Glue    Any tool    │
+│       │                     │              │       │             │      │
+│       └─────────────────────┴──────────────┴───────┴─────────────┘     │
+│                             │  HTTP POST on pipeline failure            │
+└─────────────────────────────┼───────────────────────────────────────────┘
+                              │
+                    Authorization: Bearer {webhook_secret}
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                       Backend  (FastAPI :8000)                          │
+│                                                                         │
+│  ┌───────────────────────────────────────────────────────────────┐      │
+│  │  Ingestion Layer                                              │      │
+│  │  POST /ingest/{client_id}                                     │      │
+│  │  ├── Lookup client by id                                      │      │
+│  │  ├── Validate Bearer token against webhook_secret             │      │
+│  │  ├── Accept any JSON payload (no fixed schema)                │      │
+│  │  ├── Best-effort field extraction                             │      │
+│  │  └── Return 202 immediately → BackgroundTask                  │      │
+│  └──────────────────────────┬────────────────────────────────────┘      │
+│                             │  background thread (IncidentService)      │
+│                             ▼                                           │
+│  ┌───────────────────────────────────────────────────────────────┐      │
+│  │  4-Agent Healing Loop  (agents.py + fix_executor.py)          │      │
+│  │                                                               │      │
+│  │  Agent 1 — SignalFusion                                       │      │
+│  │    Dedup check → GPT-4o priority P0–P3 + summary              │      │
+│  │    Creates incident  →  status = DETECTING                    │      │
+│  │           │                                                   │      │
+│  │  Agent 2 — RCA                                                │      │
+│  │    GPT-4o: hypothesis, confidence, evidence[], error_category │      │
+│  │    Updates incident  →  status = RCA_IN_PROGRESS              │      │
+│  │           │                                                   │      │
+│  │  Agent 3 — Playbook                                           │      │
+│  │    GPT-4o: fix_strategy, fix_steps[], dry_run PASS/FAIL       │      │
+│  │    Updates incident  →  status = AWAITING_HIL                 │      │
+│  │    ── HARD STOP. No fix executes without engineer approval ──  │      │
+│  │           │  (after HIL approve)                              │      │
+│  │  Agent 4 — Fix Executor                                       │      │
+│  │    retry strategy  → POST to trigger_endpoint if available    │      │
+│  │    other strategy  → markdown instructions                    │      │
+│  │    →  status = RESOLVED | FIX_FAILED | AWAITING_MANUAL_FIX   │      │
+│  │                                                               │      │
+│  │  Each agent broadcasts WS event + creates notification        │      │
+│  └──────────────────────────┬────────────────────────────────────┘      │
+│                             │                                           │
+│  ┌──────────────────────────▼────────────────────────────────────┐      │
+│  │  Azure SQL  (via SQLAlchemy + pyodbc)                         │      │
+│  │  clients · shdp_incidents · shdp_notifications                │      │
+│  └──────────────────────────┬────────────────────────────────────┘      │
+│                             │  REST + WebSocket                         │
+└─────────────────────────────┼───────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                   Frontend  (React 18 + Tailwind :5173)                 │
+│                                                                         │
+│  ClientList   IncidentList   IncidentDetail   AgentLog (WS live)        │
+│  HILPanel ──► POST /hil/decision ──► Fix Executor                       │
+│  NotificationBell ──► WS /ws/notifications ──► unread badge             │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
@@ -82,41 +85,46 @@
 ## Agent Flow
 
 ```
-NormalizedEvent  (from PollingEngine, WebhookHandler, or /events/adf)
+Webhook POST /ingest/{client_id}
+         │  (any JSON payload)
+         ▼
+IncidentService.trigger_incident()  →  background thread
          │
          ▼
-SignalFusion Agent
-  • Dedup: skip if active incident already exists for this pipeline
-  • GPT-4o: assign priority P0–P3, write one-line incident summary
+Agent 1 — SignalFusion
+  • Dedup: active incident for same client_id + pipeline_name? → skip
+  • GPT-4o: assign priority P0–P3 and one-line summary
   • Creates incident  →  status = DETECTING
-  • broadcast_sync() → WebSocket clients notified in real-time
-  • Fires: notify_incident_created (Slack + email)
+  • broadcast_sync()  →  WebSocket clients notified
+  • Creates in-app notification
          │
          ▼
-RCA Agent
-  • Fetch activity-level run logs via platform client
-  • Fetch pipeline JSON definition via platform client
-  • GPT-4o: hypothesis, confidence (0–1), evidence[], error_category
+Agent 2 — RCA
+  • GPT-4o input: error_message, error_code, pipeline_name, log snippet
+  • GPT-4o output: { hypothesis, confidence (0–1), evidence[], error_category }
+  • confidence < 0.6  →  LOW_CONFIDENCE tag
   • Updates incident  →  status = RCA_IN_PROGRESS
-  • broadcast_sync() on each update
+  • broadcast_sync()  + notification
          │
          ▼
-Playbook Agent
-  • GPT-4o: select fix strategy, generate ordered steps, dry-run safety check
-  • Strategies: retry / schema_patch / backfill /
-               credential_rotation / manual_intervention
+Agent 3 — Playbook
+  • GPT-4o input: full RCA result
+  • GPT-4o output: { fix_strategy, fix_steps[], fix_instructions,
+                     dry_run_result: PASS|FAIL, dry_run_reasoning }
   • Updates incident  →  status = AWAITING_HIL
-  • broadcast_sync() on each update
-  • Fires: notify_hil_required (Slack + email)
+  • broadcast_sync()  + notification
+  • ══ HARD STOP — engineer must approve before anything executes ══
          │
-         ▼  (engineer approves in dashboard)
-Fix Executor
-  • retry          → trigger new pipeline run, poll every 30 s (up to 10 min)
-      Succeeded    → status = RESOLVED  +  notify_incident_resolved
-      Failed/Timeout → status = FIX_FAILED  +  notify_fix_failed
-  • other strategy → format markdown instructions
+         │  POST /hil/decision  { decision: "approve", engineer_email }
+         ▼
+Agent 4 — Fix Executor
+  • retry strategy + trigger_endpoint configured
+      →  POST to re-trigger pipeline
+      →  status = RESOLVED
+  • any other strategy (or retry without endpoint)
+      →  format fix_steps as markdown instructions
       →  status = AWAITING_MANUAL_FIX
-  • FIX_MODE=manual → always AWAITING_MANUAL_FIX regardless of strategy
+  • on any exception  →  status = FIX_FAILED
 ```
 
 ---
@@ -128,78 +136,79 @@ DETECTING
   └─► RCA_IN_PROGRESS
         └─► PLAYBOOK_IN_PROGRESS
               └─► AWAITING_HIL
-                    ├─► FIXING ──► RESOLVED
-                    │         └──► FIX_FAILED
-                    ├─► AWAITING_MANUAL_FIX
-                    └─► REJECTED
-              └─► FIX_FAILED  (if an agent throws an unhandled exception)
+                    ├─► (approve) FIXING ──► RESOLVED
+                    │                  └──► FIX_FAILED
+                    ├─► (approve, no endpoint) AWAITING_MANUAL_FIX
+                    └─► (reject) REJECTED
 ```
 
 ---
 
-## Multi-Platform Design
+## Multi-Client Design
+
+Each client (company / team) gets an isolated identity:
 
 ```
-                    PipelineClient  (ABC)
-         ┌──────────┬──────────┬──────────┬──────────┐
-    AdfClient  SynapseClient  AirflowClient  DatabricksClient  GenericWebhookAdapter
-    adf        synapse        airflow        databricks         generic
-    azure-mgmt azure-synapse  urllib.request urllib.request     no-op discovery
-    -datafactory -artifacts   REST API v1    Jobs API 2.1
+clients table
+  id               UUID — part of the webhook URL
+  name             display name
+  industry         NBFC | NGO | ecommerce | other
+  webhook_secret   64-char hex token — validated on every ingest call
+  created_at
 
-AdapterRegistry ← auto-registers all 5 at import time
-  list_registered_platforms() → feeds GET /integrations
-
-get_pipeline_clients()  ← factory; credential-gated, returns only configured clients
-PollingEngine           ← accepts list[PipelineClient], iterates all platforms
-EventNormalizer         ← normalize(platform, payload) → NormalizedEvent
-incident_store          ← stores platform + factory_name on every incident
-agents.rca_agent        ← routes to correct client by incident.platform
-fix_executor            ← routes to correct client by incident.platform
+Webhook URL format:  POST /ingest/{client_id}
+Auth header:         Authorization: Bearer {webhook_secret}
 ```
+
+A single SHDP instance manages pipelines for multiple clients simultaneously. Each incident is scoped to exactly one `client_id`. Clients can only see their own incidents (filtered by `client_id` in the dashboard).
 
 ---
 
-## Webhook-Driven Ingestion
+## Universal Ingest
 
-### ADF — factory-validated endpoint
+The `/ingest/{client_id}` endpoint accepts **any JSON payload** — no fixed schema required. Best-effort extraction tries common field names:
 
-```
-Azure Monitor Alert / Event Grid
-         │
-         POST /events/adf
-         │
-         ▼
-  EventNormalizer._normalize_adf()
-  Extracts factory_name from resourceId path (/factories/<name>/)
-         │
-         ▼
-  FactoryStore.find_factory_by_name(factory_name)
-  ─── not registered → 403 Forbidden ──────────────────────►
-         │
-         ▼  registered
-  IncidentService.trigger_incident(event)
-  → threading.Thread → manager_agent(event)
-```
+| Extracted field | Tried keys in payload |
+|---|---|
+| `pipeline_name` | `pipeline_name`, `pipeline`, `name`, `dag_id`, `job_name` |
+| `error_message` | `error_message`, `error`, `message`, `exception`, `failure_reason` |
+| `error_code` | `error_code`, `code`, `errorCode` |
+| `run_id` | `run_id`, `runId`, `execution_id`, `run_url` |
+| `platform_hint` | `platform`, `source`, `tool` |
+| `log` | `log`, `logs`, `log_url`, `details` |
 
-**Factory registration** (no `.env` needed):
-```
-POST /integrations/adf   { subscription_id, resource_group, factory_name }
-GET  /integrations/adf   → list all registered factories
-DELETE /integrations/adf/{id}  → remove a factory
-```
+If a field is not found it is stored as `null` — the agents work with whatever is available.
 
-### Generic per-platform endpoint
+---
+
+## ADF Integration
+
+### Option A — Web Activity on failure path (recommended)
+
+Add a Web Activity connected on the **failure** output of any ADF activity:
 
 ```
-POST /ingest/webhook/{platform}   platform ∈ {adf, synapse, airflow, databricks, generic}
-         │
-         ▼
-  EventNormalizer.normalize(platform, payload) → NormalizedEvent
-         │
-         ▼
-  BackgroundTask → manager_agent(event)
+Activity (e.g. Copy Data)
+  └─[failure]─► Web Activity
+                  URL:    https://<shdp-host>/ingest/{client_id}
+                  Method: POST
+                  Header: Authorization = Bearer {webhook_secret}
+                  Body:
+                  {
+                    "pipeline_name": "@pipeline().Pipeline",
+                    "run_id":        "@pipeline().RunId",
+                    "error_message": "@activity('ActivityName').error.message",
+                    "error_code":    "@activity('ActivityName').error.errorCode",
+                    "platform_hint": "ADF"
+                  }
 ```
+
+### Option B — Azure Monitor Alert → Webhook
+
+1. Azure Monitor → Alerts → New rule
+2. Scope: your ADF instance
+3. Condition: `PipelineFailedRuns > 0`
+4. Action: Action Group → Webhook → `https://<shdp-host>/ingest/{client_id}`
 
 ---
 
@@ -208,140 +217,96 @@ POST /ingest/webhook/{platform}   platform ∈ {adf, synapse, airflow, databrick
 ```
 Frontend (AgentLog.jsx)
   useWebSocket(incidentId)
-  ├── connects to ws://host/ws/incidents/{id}
-  ├── exponential back-off reconnect (500 ms → 10 s cap)
-  └── onMessage: appends live log entries
-         │
-         │  dedup by timestamp:agent key
-         ▼
-  allEntries = baseEntries (3s poll, authoritative)
-             + liveEntries (WebSocket, real-time)
+  ├── connects to  ws://host/ws/incidents/{id}
+  ├── exponential back-off reconnect
+  └── onMessage: appends live log entries to timeline
 
 Backend (ws_manager.py)
   ConnectionManager
-  ├── per-incident subscriber list
-  ├── broadcast(incident_id, data)  ← async, called from event loop
-  └── broadcast_sync(incident_id, data)  ← thread-safe via
-        asyncio.run_coroutine_threadsafe(_loop)
+  ├── incident_connections: dict[incident_id, list[WebSocket]]
+  ├── notification_connections: list[WebSocket]  (global bell)
+  ├── broadcast_incident_sync()     ─┐ thread-safe via
+  └── broadcast_notification_sync() ─┘ asyncio.run_coroutine_threadsafe(_loop)
 
-  set_event_loop(loop) called once in FastAPI lifespan
+set_event_loop(loop) captured in FastAPI startup event
 ```
 
----
-
-## File Reference
-
+**Incident channel message:**
+```json
+{
+  "type": "incident_update",
+  "incident_id": "uuid",
+  "status": "RCA_IN_PROGRESS",
+  "log_entry": {
+    "timestamp": "2026-03-10T09:15:00Z",
+    "agent": "RCA",
+    "action": "started",
+    "detail": "Analysing error logs..."
+  }
+}
 ```
-backend/
-  config.py              Pydantic Settings — all .env fields
-  pipeline_client.py     PipelineClient ABC + get_pipeline_clients() factory
-  adf_client.py          ADF adapter: list_pipelines, get_recent_runs,
-                              get_run_logs, get_pipeline_definition,
-                              trigger_pipeline, get_run_status
-  synapse_client.py      Synapse adapter: same interface, ArtifactsClient SDK
-  airflow_client.py      Airflow REST API v1 adapter (stdlib urllib, no SDK)
-  databricks_client.py   Databricks Jobs API 2.1 adapter (stdlib urllib)
-  generic_webhook_adapter.py  No-op discovery; passthrough normalization
-  adapter_registry.py    Registry: register_adapter, get_adapter,
-                              list_registered_platforms → feeds /integrations
-  event_normalizer.py    NormalizedEvent Pydantic model
-                              normalize(platform, payload) dispatcher
-                              Per-platform normalizers: ADF (3 schemas),
-                              Airflow, Databricks, Synapse, Generic
-  adf_monitor.py         PipelineFailureEvent dataclass
-                              PollingEngine — seen_run_ids dedup
-                              WebhookHandler — ADF Monitor + Event Grid schemas
-  factory_store.py       SQLAlchemy CRUD for registered_factories table
-  incident_store.py      SQLAlchemy CRUD for pipeline_monitor_incidents
-                              Auto-creates + migrates table on first start
-  agents.py              signal_fusion_agent — dedup, priority, creation
-                              rca_agent — run logs + pipeline def → GPT-4o
-                              playbook_agent — fix strategy + GPT-4o
-                              manager_agent — orchestrator, background thread
-                              handle_adf_failure_event — normalize + run flow
-  fix_executor.py        execute_fix — retry (auto) or markdown instructions
-  notifier.py            Slack + SMTP notification dispatcher
-  ws_manager.py          ConnectionManager — per-incident WS subscriptions
-                              broadcast_sync() — thread-safe from agent threads
-  services/
-    incident_service.py  trigger_incident(event) — spawns healing thread
-  main.py                FastAPI lifespan: _init_platforms, APScheduler,
-                              set_event_loop for WS thread-safety
-                         Routes: /health /pipelines /incidents
-                                 /incidents/{id} /hil/decision
-                                 /pipeline/trigger/{name}
-                                 /ingest/alert /ingest/webhook/{platform}
-                                 WS /ws/incidents/{id}
-                                 /integrations
-                                 /events/adf
-                                 /integrations/adf (GET/POST/DELETE)
 
-frontend/src/
-  api.js                       fetch wrappers for all backend endpoints
-                                    getIntegrations() → GET /integrations
-  App.jsx                      global state, 3 s polling, nav tabs
-                                    Dashboard | Integrations
-  hooks/
-    useWebSocket.js             native WebSocket hook, exponential back-off
-  components/
-    PipelineDashboard.jsx       pipeline cards: platform badge (5 platforms),
-                                    status, trigger btn
-    IncidentList.jsx            priority badge, platform badge (5 platforms),
-                                    error, status, time
-    IncidentDetail.jsx          error details, RCA confidence bar + evidence,
-                                    playbook steps
-    AgentLog.jsx                timeline + active-agent pulse
-                                    WebSocket live entries merged with polling
-    HILPanel.jsx                Approve & Auto-Execute / Reject
-    Integrations.jsx            ADF factory registration form (live CRUD)
-                                    Other platform cards (configured/not)
+**Notification bell message:**
+```json
+{ "type": "notification", "unread_count": 3 }
 ```
 
 ---
 
 ## Database Schema
 
-### Table: `pipeline_monitor_incidents`
+### Table: `clients`
+
+| Column | Type | Notes |
+|--------|------|-------|
+| id | NVARCHAR(36) | UUID, primary key, part of webhook URL |
+| name | NVARCHAR(255) | Display name |
+| industry | NVARCHAR(50) | NBFC / NGO / ecommerce / other |
+| webhook_secret | NVARCHAR(255) | 64-char hex, validated on every ingest |
+| created_at | DateTime | UTC |
+
+### Table: `shdp_incidents`
 
 | Column | Type | Notes |
 |--------|------|-------|
 | id | NVARCHAR(36) | UUID, primary key |
-| platform | NVARCHAR(50) | "adf", "synapse", "airflow", "databricks", "generic" |
+| client_id | NVARCHAR(36) | References clients.id (no DB FK) |
+| platform_hint | NVARCHAR(100) | "ADF", "Airflow", etc. |
 | pipeline_name | NVARCHAR(255) | |
 | run_id | NVARCHAR(255) | |
+| error_message | Text | |
+| error_code | NVARCHAR(100) | |
 | status | NVARCHAR(50) | See lifecycle above |
 | priority | NVARCHAR(10) | P0–P3 |
-| error_message | NVARCHAR(MAX) | |
-| error_code | NVARCHAR(100) | |
-| failed_activity | NVARCHAR(255) | |
-| rca_hypothesis | NVARCHAR(MAX) | GPT-4o output |
-| rca_confidence | FLOAT | 0.0–1.0 |
+| summary | Text | One-line GPT-4o summary |
+| rca_hypothesis | Text | GPT-4o output |
+| rca_confidence | Float | 0.0–1.0 |
 | rca_evidence | NVARCHAR(MAX) | JSON array |
-| rca_error_category | NVARCHAR(100) | schema_mismatch / connection_failure / etc. |
-| fix_strategy | NVARCHAR(100) | retry / schema_patch / etc. |
-| fix_steps | NVARCHAR(MAX) | JSON array |
-| fix_mode | NVARCHAR(50) | "auto" or "manual" at incident creation time |
-| fix_instructions | NVARCHAR(MAX) | Markdown (manual strategy only) |
+| rca_error_category | NVARCHAR(50) | connection_failure / schema_mismatch / etc. |
+| fix_strategy | NVARCHAR(50) | retry / schema_patch / backfill / etc. |
+| fix_steps | NVARCHAR(MAX) | JSON array of step strings |
+| fix_instructions | Text | Markdown (manual strategies) |
+| dry_run_result | NVARCHAR(10) | PASS or FAIL |
+| dry_run_reasoning | Text | GPT-4o explanation |
 | engineer_email | NVARCHAR(255) | Set at HIL decision |
-| decision | NVARCHAR(50) | "approve" or "reject" |
-| decided_at | NVARCHAR(50) | ISO timestamp |
+| decision | NVARCHAR(20) | approve / reject |
+| decided_at | DateTime | UTC |
 | agent_log | NVARCHAR(MAX) | JSON array of log entries |
-| **factory_name** | **NVARCHAR(255)** | **ADF: name of the registered factory** |
-| created_at | NVARCHAR(50) | ISO timestamp |
-| updated_at | NVARCHAR(50) | ISO timestamp |
+| created_at | DateTime | UTC |
+| updated_at | DateTime | UTC, auto-updated |
 
-Auto-migration adds `platform` and `factory_name` columns to existing tables on startup.
-
-### Table: `registered_factories`
+### Table: `shdp_notifications`
 
 | Column | Type | Notes |
 |--------|------|-------|
 | id | NVARCHAR(36) | UUID, primary key |
-| platform | NVARCHAR(50) | Default "adf" |
-| subscription_id | NVARCHAR(255) | Azure subscription |
-| resource_group | NVARCHAR(255) | Azure resource group |
-| factory_name | NVARCHAR(255) | Validated against incoming webhook events |
-| created_at | NVARCHAR(50) | ISO timestamp |
+| incident_id | NVARCHAR(36) | References shdp_incidents.id (no DB FK) |
+| client_id | NVARCHAR(36) | References clients.id (no DB FK) |
+| message | NVARCHAR(500) | Human-readable notification text |
+| is_read | Boolean | Default false |
+| created_at | DateTime | UTC |
+
+> Tables prefixed `shdp_` to avoid collision with any pre-existing `incidents` or `notifications` tables in the shared Azure SQL database.
 
 ---
 
@@ -349,58 +314,61 @@ Auto-migration adds `platform` and `factory_name` columns to existing tables on 
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/health` | Liveness check; reports connected platforms |
-| GET | `/pipelines` | All discovered pipelines with health status |
-| GET | `/incidents` | List incidents; filter with `?pipeline_name=` or `?status=` |
+| GET | `/health` | Liveness + degraded-mode status |
+| POST | `/clients` | Register a new client; returns id + webhook_secret |
+| GET | `/clients` | List all clients |
+| DELETE | `/clients/{id}` | Remove a client and all their incidents |
+| POST | `/ingest/{client_id}` | Universal webhook receiver (any payload format) |
+| GET | `/incidents` | List incidents; filter by `?client_id=` or `?status=` |
 | GET | `/incidents/{id}` | Full incident detail |
-| POST | `/ingest/alert` | Legacy: raw ADF Monitor / Event Grid webhook |
-| POST | `/ingest/webhook/{platform}` | Generic normalised ingest (adf/synapse/airflow/databricks/generic) |
-| POST | `/events/adf` | ADF webhook with factory validation |
-| POST | `/hil/decision` | Submit approve/reject decision |
-| POST | `/pipeline/trigger/{name}` | Manually trigger a pipeline run |
-| WS | `/ws/incidents/{id}` | Real-time agent log stream |
-| GET | `/integrations` | All registered platform adapters + config status |
-| GET | `/integrations/adf` | List registered ADF factories |
-| POST | `/integrations/adf` | Register an ADF factory |
-| DELETE | `/integrations/adf/{id}` | Remove an ADF factory registration |
+| POST | `/hil/decision` | Submit approve / reject + engineer_email |
+| GET | `/notifications` | Last 20 unread notifications |
+| POST | `/notifications/{id}/read` | Mark notification as read |
+| WS | `/ws/incidents/{id}` | Real-time agent log stream for one incident |
+| WS | `/ws/notifications` | Global notification bell updates |
 
 ---
 
-## Notification Events
+## File Reference
 
-| Event | When fired | Channels |
-|-------|-----------|---------|
-| `notify_incident_created` | SignalFusion creates incident | Slack + email |
-| `notify_hil_required` | Playbook sets AWAITING_HIL | Slack + email |
-| `notify_incident_resolved` | Fix executor sets RESOLVED | Slack + email |
-| `notify_fix_failed` | Fix executor sets FIX_FAILED | Slack + email |
+```
+backend/
+  main.py                FastAPI app, CORS, startup, all routers, WS endpoints
+  config.py              Pydantic Settings — OPENAI_API_KEY, AZURE_SQL_CONN,
+                             DASHBOARD_URL, FIX_MODE; is_degraded property
+  database.py            SQLAlchemy engine, SessionLocal, per-table safe init
+  models.py              Client, Incident, Notification ORM classes
+                             JSONColumn TypeDecorator (NVARCHAR MAX ↔ json)
+  agents.py              SignalFusion, RCA, Playbook agents (GPT-4o, temp=0.2)
+                             All wrapped in try/except with agent_log recording
+  fix_executor.py        Agent 4 — retry or markdown instructions
+  ws_manager.py          ConnectionManager, broadcast_incident_sync(),
+                             broadcast_notification_sync()
+  Dockerfile             Python 3.11-slim + ODBC Driver 17 + uvicorn
+  routers/
+    clients.py           POST/GET/DELETE /clients
+    incidents.py         GET /incidents, GET /incidents/{id}
+    ingest.py            POST /ingest/{client_id} — auth + field extraction
+    hil.py               POST /hil/decision
+    notifications.py     GET /notifications, POST /notifications/{id}/read
+  services/
+    incident_service.py  trigger_incident() — spawns background thread,
+                             runs Agent1 → Agent2 → Agent3 in sequence
 
-Notifications are fire-and-forget — failures are logged but never crash the healing flow.
-
----
-
-## Error Categories
-
-| Category | Meaning |
-|----------|---------|
-| `schema_mismatch` | Column added, renamed, or type changed |
-| `connection_failure` | Linked service or network issue |
-| `timeout` | Activity exceeded time limit |
-| `data_quality` | Null values, constraint violations |
-| `permission_error` | IAM or credential issue |
-| `unknown` | Could not determine root cause |
-
----
-
-## Fix Strategies
-
-| Strategy | Auto-Executable | When Used |
-|----------|-----------------|-----------|
-| `retry` | Yes (auto mode) | Transient network / throttling failures |
-| `schema_patch` | No — manual steps | Column rename / type mismatch |
-| `backfill` | No — manual steps | Data gap / missed time window |
-| `credential_rotation` | No — manual steps | Auth / permission failure |
-| `manual_intervention` | No | Complex or unknown issues |
+frontend/src/
+  App.jsx                React Router: / → clients, /incidents, /incidents/:id
+  api.js                 fetch wrappers for all backend endpoints
+  hooks/
+    useWebSocket.js      WS hook with exponential back-off reconnect
+  components/
+    ClientList.jsx       Client table, Add Client modal, onboarding checklist
+    IncidentList.jsx     Filter by client/status, priority badges, time elapsed
+    IncidentDetail.jsx   RCA confidence bar, evidence list, fix steps,
+                             dry-run result, embedded HILPanel
+    HILPanel.jsx         Email input + Approve / Reject (disabled if not AWAITING_HIL)
+    AgentLog.jsx         Live timeline from WS, pulsing dot on active agent
+    NotificationBell.jsx Bell icon + badge count, dropdown of 20 recent alerts
+```
 
 ---
 
@@ -408,15 +376,13 @@ Notifications are fire-and-forget — failures are logged but never crash the he
 
 | Decision | Rationale |
 |----------|-----------|
-| Human-in-the-loop mandatory | No fix is ever auto-applied. Engineers always review RCA + fix plan. |
-| Abstract PipelineClient | New platforms need only one class to add full monitoring. |
-| Factory pattern for clients | `get_pipeline_clients()` inspects config and returns only clients with complete credentials. Graceful degraded mode when nothing is configured. |
-| Flat SQL schema | Each field is a column for easy filtering. JSON arrays (agent_log, fix_steps, rca_evidence) stored as serialized strings. |
-| `seen_run_ids` in-memory set | Simple dedup for the polling loop. Replace with a DB-backed set for multi-instance deployments. |
-| All agent calls in try/except | A single agent failure (LLM timeout, API error) never crashes the full healing flow. |
-| Background threads for agent flow | Polling and webhook ingestion return immediately; the multi-agent chain runs asynchronously. |
-| Factory registration in DB, not `.env` | ADF factories are registered via API call — no server restart required when adding new factories. |
-| WebSocket thread-safety via stored loop | Agents run in `threading.Thread`; WS runs in asyncio. `set_event_loop()` at startup + `asyncio.run_coroutine_threadsafe()` bridges the two without circular imports. |
-| NormalizedEvent field-compatible with PipelineFailureEvent | Same attribute names as the existing dataclass so `incident_store.create_incident()` works with both old and new event sources unchanged. |
-| Frontend polling stays as fallback | `AgentLog` merges base entries (3s poll, authoritative) with live entries (WS). Page refresh or WS reconnect never shows duplicates. |
-| Table named `pipeline_monitor_incidents` | Avoids collision with any existing `incidents` table in shared Azure SQL databases. |
+| Human-in-the-loop is mandatory | No fix ever auto-executes. Engineers always review the full RCA + playbook before anything runs. |
+| Universal webhook, any payload | Clients use different tools (ADF, Airflow, dbt, Glue). One endpoint accepts all formats; best-effort extraction means onboarding requires zero schema changes on the client side. |
+| Per-client webhook secrets | Each client gets an isolated secret so a leaked key cannot spoof incidents for another client. |
+| In-app notifications only | No Slack or email dependency. The dashboard is the single pane of glass; the notification bell provides real-time alerts without external service configuration. |
+| WebSocket + polling hybrid | AgentLog merges live WS entries with a 3s REST poll as authoritative fallback. Page refresh or WS drop never causes missed updates. |
+| Thread-safe WS via stored event loop | Agents run in `threading.Thread`; WS runs in asyncio. `set_event_loop()` at startup + `asyncio.run_coroutine_threadsafe()` bridges the two. |
+| Tables named `shdp_*` | Avoids collision with pre-existing `incidents` / `notifications` tables in shared Azure SQL databases. |
+| No DB-level FK constraints | Prevents `create_table` from failing when a referenced table already exists with a different schema. Integrity enforced at application level. |
+| Per-table safe init | Each table is created individually so a failure on one does not block creation of the others. |
+| All agent calls in try/except | A single agent failure (LLM timeout, rate limit) never crashes the healing flow — the error is logged to `agent_log` and the incident moves to a safe state. |

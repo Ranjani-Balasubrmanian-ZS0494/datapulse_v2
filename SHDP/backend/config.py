@@ -5,7 +5,12 @@ import os
 
 
 class Settings(BaseSettings):
-    OPENAI_API_KEY: str = ""
+    # Azure OpenAI (replaces OpenAI)
+    AZURE_OPENAI_API_KEY: str = ""
+    AZURE_OPENAI_ENDPOINT: str = ""
+    AZURE_OPENAI_DEPLOYMENT: str = "gpt-4o"
+    AZURE_OPENAI_API_VERSION: str = "2024-02-01"
+
     AZURE_SQL_CONN: str = ""
     DASHBOARD_URL: str = "http://localhost:5173"
     FIX_MODE: str = "auto"
@@ -17,12 +22,13 @@ class Settings(BaseSettings):
     AZURE_SUBSCRIPTION_ID: str = ""
     AZURE_RESOURCE_GROUP: str = ""
     AZURE_FACTORY_NAME: str = ""
+    AZURE_STORAGE_ACCOUNT_NAME: str = ""   # Blob storage account for file-level fixes
 
     model_config = {"env_file": ".env", "extra": "ignore"}
 
     @property
     def is_degraded(self) -> bool:
-        return not self.OPENAI_API_KEY or not self.AZURE_SQL_CONN
+        return not self.AZURE_OPENAI_API_KEY or not self.AZURE_SQL_CONN
 
     @property
     def has_adf_credentials(self) -> bool:

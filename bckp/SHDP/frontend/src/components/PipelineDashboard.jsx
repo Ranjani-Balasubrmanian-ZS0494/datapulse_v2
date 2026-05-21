@@ -1,135 +1,150 @@
-import { triggerPipeline } from '../api.js'
-import { useState } from 'react'
+import React from 'react'
 
-const STATUS_CONFIG = {
-  HEALTHY:           { label: 'Healthy',          cls: 'bg-green-500/15 text-green-400 border-green-500/30',   dot: 'bg-green-500' },
-  RUNNING:           { label: 'Running',           cls: 'bg-blue-500/15 text-blue-400 border-blue-500/30',      dot: 'bg-blue-400 animate-pulse' },
-  FAILED:            { label: 'Failed',            cls: 'bg-red-500/15 text-red-400 border-red-500/30',         dot: 'bg-red-500' },
-  HEALING:           { label: 'Healing',           cls: 'bg-orange-500/15 text-orange-400 border-orange-500/30', dot: 'bg-orange-400 animate-pulse' },
-  AWAITING_APPROVAL: { label: 'Awaiting Approval', cls: 'bg-yellow-500/15 text-yellow-400 border-yellow-500/30', dot: 'bg-yellow-400' },
+const TOOL_LABELS = {
+  adf:        'Azure Data Factory',
+  databricks: 'Databricks',
+  synapse:    'Azure Synapse',
+  custom:     'Custom Webhook',
 }
 
-
-const PLATFORM_CONFIG = {
-  adf:        { label: 'ADF',        cls: 'bg-blue-900/40 text-blue-300 border-blue-700/40' },
-  synapse:    { label: 'Synapse',    cls: 'bg-purple-900/40 text-purple-300 border-purple-700/40' },
-  airflow:    { label: 'Airflow',    cls: 'bg-green-900/40 text-green-300 border-green-700/40' },
-  databricks: { label: 'Databricks', cls: 'bg-orange-900/40 text-orange-300 border-orange-700/40' },
-  generic:    { label: 'Generic',    cls: 'bg-gray-800/40 text-gray-400 border-gray-700/40' },
+const TOOL_SHORT = {
+  adf:        'ADF',
+  databricks: 'Databricks',
+  synapse:    'Synapse',
+  custom:     'Webhook',
 }
 
-function PlatformBadge({ platform }) {
-  const cfg = PLATFORM_CONFIG[platform?.toLowerCase()] ?? { label: platform ?? 'Unknown', cls: 'bg-gray-800/40 text-gray-400 border-gray-700/40' }
+const TOOL_ICONS = {
+  adf:        '🏭',
+  databricks: '⚡',
+  synapse:    '🔷',
+  custom:     '🔗',
+}
+
+const HEALTH_CONFIG = {
+  HEALTHY:          { label: 'Healthy',          color: 'var(--green)',  bg: 'rgba(16,185,129,0.12)',  border: 'rgba(16,185,129,0.3)',  dot: '#10b981' },
+  AWAITING_APPROVAL:{ label: 'Needs Approval',   color: 'var(--orange)', bg: 'rgba(245,158,11,0.12)',  border: 'rgba(245,158,11,0.3)',  dot: '#f59e0b' },
+  HEALING:          { label: 'Healing…',         color: 'var(--blue)',   bg: 'rgba(59,130,246,0.12)',  border: 'rgba(59,130,246,0.3)',  dot: '#3b82f6' },
+  BROKEN:           { label: 'Broken',           color: 'var(--red)',    bg: 'rgba(239,68,68,0.12)',   border: 'rgba(239,68,68,0.3)',   dot: '#ef4444' },
+}
+
+function HealthBadge({ health }) {
+  const cfg = HEALTH_CONFIG[health] || HEALTH_CONFIG.HEALTHY
   return (
-    <span className={"inline-flex items-center text-xs px-1.5 py-0.5 rounded border font-medium " + cfg.cls}>
+    <span
+      className="health-badge"
+      style={{
+        color: cfg.color,
+        background: cfg.bg,
+        border: `1px solid ${cfg.border}`,
+      }}
+    >
+      <span
+        className={health === 'HEALING' ? 'health-dot pulsing' : 'health-dot'}
+        style={{ background: cfg.dot }}
+      />
       {cfg.label}
     </span>
   )
 }
 
-function StatusBadge({ status }) {
-  const cfg = STATUS_CONFIG[status] ?? { label: status, cls: 'bg-gray-500/15 text-gray-400 border-gray-500/30', dot: 'bg-gray-400' }
+function relativeTime(isoStr) {
+  if (!isoStr) return null
+  const diff = Date.now() - new Date(isoStr).getTime()
+  const mins = Math.floor(diff / 60000)
+  if (mins < 1) return 'just now'
+  if (mins < 60) return `${mins}m ago`
+  const hrs = Math.floor(mins / 60)
+  if (hrs < 24) return `${hrs}h ago`
+  return `${Math.floor(hrs / 24)}d ago`
+}
+
+export default function PipelineDashboard({ pipelines, onSelectPipeline }) {
+  const healthy  = pipelines.filter(p => p.health === 'HEALTHY').length
+  const needing  = pipelines.filter(p => p.health !== 'HEALTHY').length
+
   return (
-    <span className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full border ${cfg.cls}`}>
-      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${cfg.dot}`} />
-      {cfg.label}
-    </span>
-  )
-}
-
-function formatDuration(seconds) {
-  if (seconds == null) return null
-  if (seconds < 60) return `${Math.round(seconds)}s`
-  return `${Math.round(seconds / 60)}m`
-}
-
-function formatTime(iso) {
-  if (!iso) return null
-  const d = new Date(iso)
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-}
-
-export default function PipelineDashboard({ pipelines, selectedPipelineName, onSelect }) {
-  const [triggering, setTriggering] = useState(null)
-
-  if (pipelines.length === 0) {
-    return (
-      <div className="text-xs text-gray-600 px-1 py-2">
-        No pipelines discovered. Check platform credentials in .env.
+    <div className="dashboard">
+      {/* ── Summary bar ─────────────────────────────────────────────── */}
+      <div className="dashboard-summary glass">
+        <div className="summary-stat">
+          <span className="summary-num">{pipelines.length}</span>
+          <span className="summary-label">Pipelines</span>
+        </div>
+        <div className="summary-divider" />
+        <div className="summary-stat">
+          <span className="summary-num" style={{ color: 'var(--green)' }}>{healthy}</span>
+          <span className="summary-label">Healthy</span>
+        </div>
+        <div className="summary-divider" />
+        <div className="summary-stat">
+          <span className="summary-num" style={{ color: needing > 0 ? 'var(--orange)' : 'var(--text-secondary)' }}>
+            {needing}
+          </span>
+          <span className="summary-label">Need Attention</span>
+        </div>
       </div>
-    )
-  }
 
-  async function handleTrigger(e, name) {
-    e.stopPropagation()
-    setTriggering(name)
-    try {
-      await triggerPipeline(name)
-    } catch (err) {
-      console.error('Trigger failed:', err)
-    } finally {
-      setTriggering(null)
-    }
-  }
+      {/* ── Pipeline grid ───────────────────────────────────────────── */}
+      {pipelines.length === 0 ? (
+        <div className="empty-state glass" style={{ margin: '32px 0' }}>
+          <div className="empty-state-icon">🔌</div>
+          <h3>No Pipelines Connected</h3>
+          <p>Use the <strong>Connect</strong> tab to connect your pipeline tool and auto-discover all pipelines.</p>
+        </div>
+      ) : (
+        <div className="pipeline-grid">
+          {pipelines.map(p => (
+            <div
+              key={p.id}
+              className={`pipeline-grid-card glass ${p.health !== 'HEALTHY' ? 'pipeline-grid-card-alert' : ''}`}
+              onClick={() => onSelectPipeline && onSelectPipeline(p)}
+              style={{
+                borderColor: p.health === 'AWAITING_APPROVAL'
+                  ? 'rgba(245,158,11,0.35)'
+                  : p.health === 'BROKEN'
+                  ? 'rgba(239,68,68,0.35)'
+                  : p.health === 'HEALING'
+                  ? 'rgba(59,130,246,0.35)'
+                  : undefined,
+              }}
+            >
+              {/* Card header */}
+              <div className="pgc-header">
+                <span className="pgc-tool-icon">{TOOL_ICONS[p.tool] || '📦'}</span>
+                <div className="pgc-meta">
+                  <div className="pgc-name">{p.name}</div>
+                  <div className="pgc-tool">{TOOL_LABELS[p.tool] || p.tool}</div>
+                </div>
+                <HealthBadge health={p.health || 'HEALTHY'} />
+              </div>
 
-  return (
-    <div className="space-y-1.5">
-      {pipelines.map((p) => {
-        const isSelected = p.name === selectedPipelineName
-        const run = p.latest_run
-        return (
-          <div
-            key={p.name}
-            onClick={() => onSelect(p.name)}
-            className={`
-              group relative rounded-lg border px-3 py-2.5 cursor-pointer transition-all
-              ${isSelected
-                ? 'bg-blue-600/10 border-blue-500/40'
-                : 'bg-gray-900/60 border-gray-800 hover:border-gray-700 hover:bg-gray-900'}
-            `}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-medium text-gray-200 truncate leading-tight">
-                  {p.name}
-                </p>
-                {p.platform && <PlatformBadge platform={p.platform} />}
-                {run && (
-                  <p className="text-xs text-gray-600 mt-0.5">
-                    {formatTime(run.start_time)}
-                    {formatDuration(run.duration) && (
-                      <span className="ml-1">· {formatDuration(run.duration)}</span>
-                    )}
-                  </p>
+              {/* Active incident info */}
+              {p.active_incident_id && (
+                <div className="pgc-incident">
+                  <span className="pgc-incident-id">{p.active_incident_id}</span>
+                  {p.active_incident_priority && (
+                    <span className={`priority-badge p${p.active_incident_priority?.toLowerCase()}`}>
+                      {p.active_incident_priority}
+                    </span>
+                  )}
+                  {p.active_incident_summary && (
+                    <div className="pgc-incident-summary">{p.active_incident_summary}</div>
+                  )}
+                </div>
+              )}
+
+              {/* Footer */}
+              <div className="pgc-footer">
+                <span className="pgc-created">{relativeTime(p.created_at)}</span>
+                {p.health !== 'HEALTHY' && (
+                  <span className="pgc-action-hint">Click to review →</span>
                 )}
               </div>
-              <StatusBadge status={p.status} />
             </div>
-
-            {/* Active incident count */}
-            {p.active_incident_count > 0 && (
-              <div className="mt-1.5 flex items-center gap-1">
-                <span className="text-xs text-orange-400">
-                  {p.active_incident_count} active incident{p.active_incident_count !== 1 ? 's' : ''}
-                </span>
-              </div>
-            )}
-
-            {/* Trigger button — shows on hover */}
-            <button
-              onClick={(e) => handleTrigger(e, p.name)}
-              disabled={triggering === p.name}
-              className="
-                absolute right-2 bottom-2 opacity-0 group-hover:opacity-100 transition-opacity
-                text-xs text-gray-500 hover:text-gray-300 px-1.5 py-0.5 rounded
-                hover:bg-gray-700/50 disabled:opacity-50
-              "
-            >
-              {triggering === p.name ? '...' : 'Run'}
-            </button>
-          </div>
-        )
-      })}
+          ))}
+        </div>
+      )}
     </div>
   )
 }

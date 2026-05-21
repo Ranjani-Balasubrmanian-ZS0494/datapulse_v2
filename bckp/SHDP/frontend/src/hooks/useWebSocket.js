@@ -1,83 +1,53 @@
-/**
- * useWebSocket.js
- * ---------------
- * Custom hook for subscribing to real-time incident updates via WebSocket.
- *
- * Features:
- *   - Auto-connects when incidentId changes
- *   - Exponential back-off reconnect (capped at 10s)
- *   - onMessage callback fires for every incoming JSON message
- *   - Exposes connected state for UI indicators
- *
- * Usage:
- *   import { useWebSocket } from '../hooks/useWebSocket.js'
- *   useWebSocket(incident?.id, { onMessage: (msg) => console.log(msg) })
- */
-
 import { useEffect, useRef, useState, useCallback } from 'react'
 
-const BASE_WS_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8000')
-  .replace(/^http/, 'ws')   // http → ws, https → wss
+const WS_BASE = (import.meta.env.VITE_WS_URL || 'ws://localhost:8000')
 
-const MAX_BACKOFF_MS = 10_000
-
-export function useWebSocket(incidentId, { onMessage, enabled = true } = {}) {
-  const wsRef = useRef(null)
-  const retryRef = useRef(null)
-  const backoffRef = useRef(500)
-  const [connected, setConnected] = useState(false)
-
-  const onMessageRef = useRef(onMessage)
-  onMessageRef.current = onMessage   // always call the latest callback
+/**
+ * useWebSocket(path)
+ *
+ * Connects to `WS_BASE + path`, returns { lastMessage, sendMessage }.
+ * Auto-reconnects after 3 seconds on unexpected close.
+ */
+export default function useWebSocket(path) {
+  const [lastMessage, setLastMessage] = useState(null)
+  const ws = useRef(null)
+  const reconnectTimer = useRef(null)
 
   const connect = useCallback(() => {
-    if (!incidentId || !enabled) return
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) return
+    if (!path) return
+    const url = `${WS_BASE}${path}`
+    ws.current = new WebSocket(url)
 
-    const url = `${BASE_WS_URL}/ws/incidents/${incidentId}`
-    const ws = new WebSocket(url)
-    wsRef.current = ws
-
-    ws.onopen = () => {
-      setConnected(true)
-      backoffRef.current = 500   // reset back-off on successful connect
-    }
-
-    ws.onmessage = (event) => {
+    ws.current.onmessage = (evt) => {
       try {
-        const data = JSON.parse(event.data)
-        if (onMessageRef.current) onMessageRef.current(data)
-      } catch (_) {}
+        setLastMessage(JSON.parse(evt.data))
+      } catch (_) {
+        setLastMessage(evt.data)
+      }
     }
 
-    ws.onclose = () => {
-      setConnected(false)
-      if (!enabled) return
-      // Exponential back-off reconnect
-      retryRef.current = setTimeout(() => {
-        backoffRef.current = Math.min(backoffRef.current * 2, MAX_BACKOFF_MS)
-        connect()
-      }, backoffRef.current)
+    ws.current.onclose = () => {
+      reconnectTimer.current = setTimeout(connect, 3000)
     }
 
-    ws.onerror = () => {
-      ws.close()   // triggers onclose → reconnect
+    ws.current.onerror = () => {
+      ws.current?.close()
     }
-  }, [incidentId, enabled])
+  }, [path])
 
   useEffect(() => {
     connect()
     return () => {
-      clearTimeout(retryRef.current)
-      if (wsRef.current) {
-        wsRef.current.onclose = null   // prevent reconnect on intentional close
-        wsRef.current.close()
-        wsRef.current = null
-      }
-      setConnected(false)
-      backoffRef.current = 500
+      clearTimeout(reconnectTimer.current)
+      ws.current?.close()
     }
   }, [connect])
 
-  return { connected }
+  const sendMessage = useCallback((msg) => {
+    if (ws.current?.readyState === WebSocket.OPEN) {
+      ws.current.send(typeof msg === 'string' ? msg : JSON.stringify(msg))
+    }
+  }, [])
+
+  return { lastMessage, sendMessage }
 }

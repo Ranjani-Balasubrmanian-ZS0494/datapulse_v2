@@ -47,8 +47,8 @@ body,
 }
 
 body {
-  background: var(--bg);
-  color: var(--text);
+  background: white;
+  color: #0f172a;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }

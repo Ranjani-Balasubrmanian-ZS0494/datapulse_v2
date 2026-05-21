@@ -11,7 +11,6 @@ def _serialize(n: Notification) -> dict:
     return {
         "id":           n.id,
         "incident_id":  n.incident_id,
-        "client_id":    n.client_id,
         "message":      n.message,
         "is_read":      n.is_read,
         "created_at":   n.created_at.isoformat(),

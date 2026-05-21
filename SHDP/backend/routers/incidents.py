@@ -12,8 +12,6 @@ router = APIRouter(prefix="/incidents", tags=["incidents"])
 def _serialize(inc: Incident) -> dict:
     return {
         "id":                 inc.id,
-        "client_id":          inc.client_id,
-        "client_name":        inc.client.name if inc.client else None,
         "platform_hint":      inc.platform_hint,
         "pipeline_name":      inc.pipeline_name,
         "run_id":             inc.run_id,
@@ -35,6 +33,8 @@ def _serialize(inc: Incident) -> dict:
         "decision":           inc.decision,
         "decided_at":         inc.decided_at.isoformat() if inc.decided_at else None,
         "agent_log":          inc.agent_log or [],
+        "post_fix_run_id":    inc.post_fix_run_id,
+        "post_fix_result":    inc.post_fix_result,
         "created_at":         inc.created_at.isoformat(),
         "updated_at":         inc.updated_at.isoformat(),
     }
@@ -42,13 +42,10 @@ def _serialize(inc: Incident) -> dict:
 
 @router.get("")
 def list_incidents(
-    client_id: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
     db: Session = Depends(get_db),
 ):
     q = db.query(Incident)
-    if client_id:
-        q = q.filter(Incident.client_id == client_id)
     if status:
         q = q.filter(Incident.status == status)
     incidents = q.order_by(Incident.created_at.desc()).all()
